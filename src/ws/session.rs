@@ -2,7 +2,7 @@ use async_stream::try_stream;
 use futures::{SinkExt as _, Stream, StreamExt as _};
 use tokio::time::{Instant, sleep_until};
 use tokio_tungstenite::connect_async;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 
 use super::config::Config;
 use super::error::WsError;
@@ -13,7 +13,7 @@ pub(crate) async fn connect(
     endpoint: &str,
     initial_message: String,
     config: &Config,
-) -> Result<impl Stream<Item = Result<String>> + use<>> {
+) -> Result<impl Stream<Item = Result<Utf8Bytes>> + use<>> {
     let (mut websocket, _) = connect_async(endpoint).await?;
     websocket
         .send(Message::Text(initial_message.into()))
@@ -30,7 +30,7 @@ pub(crate) async fn connect(
         tokio::pin!(pong_deadline);
 
         loop {
-            let text: Result<Option<String>> = tokio::select! {
+            let text: Result<Option<Utf8Bytes>> = tokio::select! {
                 () = &mut pong_deadline => Err(WsError::Timeout.into()),
                 () = &mut ping => {
                     match websocket.send(Message::Text("PING".into())).await {
@@ -49,7 +49,7 @@ pub(crate) async fn connect(
                                 .reset(ping.as_ref().deadline() + heartbeat_timeout);
                             Ok(None)
                         }
-                        Some(Ok(Message::Text(text))) => Ok(Some(text.to_string())),
+                        Some(Ok(Message::Text(text))) => Ok(Some(text)),
                         Some(Ok(Message::Close(_))) | None => {
                             Err(WsError::ConnectionClosed.into())
                         }
