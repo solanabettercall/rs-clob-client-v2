@@ -20,6 +20,7 @@ use crate::types::{Address, B256, Decimal, U256};
 use crate::ws::ConnectionManager;
 use crate::ws::config::Config;
 use crate::ws::connection::ConnectionState;
+use crate::ws::error::WsError;
 
 /// WebSocket client for real-time market data and user updates.
 ///
@@ -314,26 +315,34 @@ impl<S: State> Client<S> {
         }))
     }
 
-    /// Subscribe to new market events with custom features enabled.
+    /// Opens one fail-fast session for global new-market events.
     ///
-    /// Requires `custom_features_enabled` flag on the server side.
-    pub fn subscribe_new_markets(
-        &self,
-        asset_ids: Vec<U256>,
-    ) -> Result<impl Stream<Item = Result<NewMarket>> + use<S>> {
-        let stream = self
-            .inner
-            .get_or_create_channel(ChannelType::Market)?
-            .subscriptions
-            .subscribe_market_with_options(asset_ids, true)?;
+    /// The stream terminates on connection, message parsing, or heartbeat errors.
+    /// Reconnection is intentionally left to the caller.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the connection or initial subscription fails.
+    pub async fn new_markets(&self) -> Result<impl Stream<Item = Result<NewMarket>> + use<S>> {
+        let endpoint = channel_endpoint(&self.inner.base_endpoint, ChannelType::Market);
+        let subscription = serde_json::json!({
+            "assets_ids": [],
+            "type": "market",
+            "custom_feature_enabled": true,
+        });
+        let stream =
+            crate::ws::session::connect(&endpoint, subscription.to_string(), &self.inner.config)
+                .await?;
 
-        Ok(stream.filter_map(|msg_result| async move {
-            match msg_result {
-                Ok(WsMessage::NewMarket(nm)) => Some(Ok(nm)),
-                Err(e) => Some(Err(e)),
-                _ => None,
+        Ok(try_stream! {
+            for await text in stream {
+                let message = serde_json::from_str::<WsMessage>(&text?)
+                    .map_err(WsError::MessageParse)?;
+                if let WsMessage::NewMarket(market) = message {
+                    yield market;
+                }
             }
-        }))
+        })
     }
 
     /// Subscribe to market resolved events with custom features enabled.

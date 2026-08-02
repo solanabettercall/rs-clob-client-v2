@@ -526,13 +526,15 @@ pub fn parse_if_interested(
                 }
 
                 serde_json::from_value(elem.clone())
-                    .inspect_err(|err| {
+                    .inspect_err(|error| {
                         #[cfg(feature = "tracing")]
                         warn!(
                             event_type = %event_type,
-                            error = %err,
+                            error = %error,
                             "Skipping unknown/invalid WS event in batch"
                         );
+                        #[cfg(not(feature = "tracing"))]
+                        let _: &serde_json::Error = error;
                     })
                     .ok()
             })

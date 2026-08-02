@@ -14,7 +14,7 @@ use std::time::Duration;
 use futures_util::{SinkExt as _, StreamExt as _};
 use polymarket_client_sdk_v2::clob::ws::{Client, WsMessage};
 use polymarket_client_sdk_v2::types::{Address, U256, b256};
-use polymarket_client_sdk_v2::ws::config::Config;
+use polymarket_client_sdk_v2::ws::{WsError, config::Config};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc};
@@ -25,7 +25,7 @@ use tokio_tungstenite::tungstenite::Message;
 struct MockWsServer {
     addr: SocketAddr,
     /// Broadcast messages to ALL connected clients
-    message_tx: broadcast::Sender<String>,
+    message_tx: broadcast::Sender<Message>,
     /// Receives subscription requests from clients
     subscription_rx: mpsc::UnboundedReceiver<String>,
 }
@@ -37,7 +37,7 @@ impl MockWsServer {
         let addr = listener.local_addr().unwrap();
 
         // Broadcast channel for sending to ALL clients
-        let (message_tx, _) = broadcast::channel::<String>(100);
+        let (message_tx, _) = broadcast::channel::<Message>(100);
         let (subscription_tx, subscription_rx) = mpsc::unbounded_channel::<String>();
 
         let broadcast_tx = message_tx.clone();
@@ -73,8 +73,8 @@ impl MockWsServer {
                             // Handle outgoing messages to client
                             msg = msg_rx.recv() => {
                                 match msg {
-                                    Ok(text) => {
-                                        if write.send(Message::Text(text.into())).await.is_err() {
+                                    Ok(message) => {
+                                        if write.send(message).await.is_err() {
                                             break;
                                         }
                                     }
@@ -100,7 +100,11 @@ impl MockWsServer {
 
     /// Send a message to all connected clients.
     fn send(&self, message: &str) {
-        drop(self.message_tx.send(message.to_owned()));
+        self.send_message(Message::Text(message.to_owned().into()));
+    }
+
+    fn send_message(&self, message: Message) {
+        drop(self.message_tx.send(message));
     }
 
     /// Receive the next subscription request.
@@ -1498,23 +1502,27 @@ mod custom_features {
     }
 
     #[tokio::test]
-    async fn subscribe_new_markets_receives_updates() {
+    async fn new_markets_session_is_fail_fast() {
         let mut server = MockWsServer::start().await;
         let endpoint = server.ws_url("/ws/market");
 
         let client = Client::new(&endpoint, Config::default()).unwrap();
 
-        let stream = client
-            .subscribe_new_markets(vec![payloads::asset_id()])
-            .unwrap();
+        let stream = client.new_markets().await.unwrap();
         let mut stream = Box::pin(stream);
 
-        // Verify subscription with custom_feature_enabled
         let sub_request = server.recv_subscription().await.unwrap();
-        assert!(sub_request.contains("\"custom_feature_enabled\":true"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&sub_request).unwrap(),
+            json!({
+                "assets_ids": [],
+                "type": "market",
+                "custom_feature_enabled": true
+            })
+        );
 
-        // Send new_market message
         server.send(&new_market().to_string());
+        server.send_message(Message::Close(None));
 
         let result = timeout(Duration::from_secs(2), stream.next()).await;
         let nm = result.unwrap().unwrap().unwrap();
@@ -1525,6 +1533,17 @@ mod custom_features {
         assert_eq!(nm.slug, "will-it-rain-tomorrow");
         assert_eq!(nm.asset_ids, vec![payloads::asset_id()]);
         assert_eq!(nm.outcomes, vec!["Yes", "No"]);
+
+        let error = timeout(Duration::from_secs(2), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<WsError>(),
+            Some(WsError::ConnectionClosed)
+        ));
+        assert!(stream.next().await.is_none());
     }
 
     #[tokio::test]
@@ -1583,32 +1602,28 @@ mod custom_features {
     }
 
     #[tokio::test]
-    async fn subscribe_new_markets_filters_other_messages() {
+    async fn malformed_new_market_terminates_session() {
         let mut server = MockWsServer::start().await;
         let endpoint = server.ws_url("/ws/market");
 
         let client = Client::new(&endpoint, Config::default()).unwrap();
 
-        let stream = client
-            .subscribe_new_markets(vec![payloads::asset_id()])
-            .unwrap();
+        let stream = client.new_markets().await.unwrap();
         let mut stream = Box::pin(stream);
 
         let _: Option<String> = server.recv_subscription().await;
+        server.send(&json!({"event_type": "new_market", "id": "12345"}).to_string());
 
-        // Send a book message (should be filtered out)
-        server.send(&payloads::book().to_string());
-
-        // Send a best_bid_ask message (should also be filtered out)
-        server.send(&best_bid_ask().to_string());
-
-        // Send new_market message
-        server.send(&new_market().to_string());
-
-        // Should only receive new_market
-        let result = timeout(Duration::from_secs(2), stream.next()).await;
-        let nm = result.unwrap().unwrap().unwrap();
-        assert_eq!(nm.id, "12345");
+        let error = timeout(Duration::from_secs(2), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<WsError>(),
+            Some(WsError::MessageParse(_))
+        ));
+        assert!(stream.next().await.is_none());
     }
 
     #[tokio::test]
