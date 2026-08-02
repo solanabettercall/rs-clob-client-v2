@@ -50,7 +50,13 @@ pub(crate) async fn connect(
                             Ok(None)
                         }
                         Some(Ok(Message::Text(text))) => Ok(Some(text)),
-                        Some(Ok(Message::Close(_))) | None => {
+                        Some(Ok(Message::Close(_))) => {
+                            match websocket.flush().await {
+                                Ok(()) => Err(WsError::ConnectionClosed.into()),
+                                Err(error) => Err(error.into()),
+                            }
+                        }
+                        None => {
                             Err(WsError::ConnectionClosed.into())
                         }
                         Some(Ok(_)) => Ok(None),

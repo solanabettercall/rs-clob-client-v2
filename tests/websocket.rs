@@ -28,6 +28,8 @@ struct MockWsServer {
     message_tx: broadcast::Sender<Message>,
     /// Receives subscription requests from clients
     subscription_rx: mpsc::UnboundedReceiver<String>,
+    /// Receives close responses from clients
+    close_rx: mpsc::UnboundedReceiver<()>,
 }
 
 impl MockWsServer {
@@ -39,6 +41,7 @@ impl MockWsServer {
         // Broadcast channel for sending to ALL clients
         let (message_tx, _) = broadcast::channel::<Message>(100);
         let (subscription_tx, subscription_rx) = mpsc::unbounded_channel::<String>();
+        let (close_tx, close_rx) = mpsc::unbounded_channel();
 
         let broadcast_tx = message_tx.clone();
 
@@ -54,6 +57,7 @@ impl MockWsServer {
 
                 let (mut write, mut read) = ws_stream.split();
                 let sub_tx = subscription_tx.clone();
+                let close_tx = close_tx.clone();
                 let mut msg_rx = broadcast_tx.subscribe();
 
                 // Spawn a task to handle this connection
@@ -65,6 +69,10 @@ impl MockWsServer {
                                 match msg {
                                     Some(Ok(Message::Text(text))) if text != "PING" => {
                                         drop(sub_tx.send(text.to_string()));
+                                    }
+                                    Some(Ok(Message::Close(_))) => {
+                                        let _: Result<(), mpsc::error::SendError<()>> =
+                                            close_tx.send(());
                                     }
                                     Some(Ok(_)) => {}
                                     _ => break,
@@ -91,6 +99,7 @@ impl MockWsServer {
             addr,
             message_tx,
             subscription_rx,
+            close_rx,
         }
     }
 
@@ -110,6 +119,13 @@ impl MockWsServer {
     /// Receive the next subscription request.
     async fn recv_subscription(&mut self) -> Option<String> {
         timeout(Duration::from_secs(2), self.subscription_rx.recv())
+            .await
+            .ok()
+            .flatten()
+    }
+
+    async fn recv_close(&mut self) -> Option<()> {
+        timeout(Duration::from_secs(2), self.close_rx.recv())
             .await
             .ok()
             .flatten()
@@ -1543,6 +1559,7 @@ mod custom_features {
             error.downcast_ref::<WsError>(),
             Some(WsError::ConnectionClosed)
         ));
+        assert_eq!(server.recv_close().await, Some(()));
         assert!(stream.next().await.is_none());
     }
 
