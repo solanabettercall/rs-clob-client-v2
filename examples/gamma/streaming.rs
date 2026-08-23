@@ -54,7 +54,7 @@ async fn stream_events(client: &Client) -> anyhow::Result<()> {
     info!(stream = "events", "starting stream");
 
     let mut stream = client
-        .events_stream(EventsRequest::builder().active(true).build(), 100)
+        .events_stream(EventsRequest::builder().active(true).build())
         .take(100)
         .boxed();
 
@@ -82,7 +82,7 @@ async fn stream_markets(client: &Client) -> anyhow::Result<()> {
     info!(stream = "markets", "starting stream");
 
     let mut stream = client
-        .markets_stream(MarketsRequest::builder().closed(false).build(), 100)
+        .markets_stream(MarketsRequest::builder().closed(false).build())
         .take(100)
         .boxed();
 
