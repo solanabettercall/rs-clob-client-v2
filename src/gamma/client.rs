@@ -509,59 +509,11 @@ impl Client {
         self.get("public-search", request).await
     }
 
-    /// Returns a stream of results using offset-based pagination.
+    /// Flattens offset-paginated calls into a single item stream.
     ///
-    /// Consumes the client, so the returned stream owns it and is not tied to
-    /// any borrow. The provided closure `call` receives a fresh [`Clone`] of
-    /// the client per page together with the pagination parameters (limit and
-    /// offset), and resolves to a `Result<Vec<Data>>`. Each page of results is
-    /// flattened into individual items in the stream.
-    ///
-    /// The stream continues fetching pages until:
-    /// - An empty page is returned, or
-    /// - A page with fewer items than the requested limit is returned (indicating the last page)
-    ///
-    /// # Arguments
-    ///
-    /// * `call` - A closure that takes `Client`, `limit: i32`, and `offset: i32`,
-    ///   returning a future that resolves to a `Result<Vec<Data>>`
-    /// * `limit` - The number of items to fetch per page (default: 100)
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use futures::StreamExt;
-    /// use polymarket_client_sdk_v2::gamma::{Client, types::request::EventsRequest};
-    /// use tokio::pin;
-    ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = Client::default();
-    ///
-    /// // Stream all active events
-    /// let mut stream = client.into_stream_data(
-    ///     |client, limit, offset| {
-    ///         let request = EventsRequest::builder()
-    ///             .active(true)
-    ///             .limit(limit)
-    ///             .offset(offset)
-    ///             .build();
-    ///         async move { client.events(&request).await }
-    ///     },
-    ///     100, // page size
-    /// );
-    ///
-    /// pin!(stream);
-    ///
-    /// while let Some(result) = stream.next().await {
-    ///     match result {
-    ///         Ok(event) => println!("Event: {}", event.id),
-    ///         Err(e) => eprintln!("Error: {}", e),
-    ///     }
-    /// }
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn into_stream_data<Call, Fut, Data>(
+    /// Internal engine behind the typed [`Self::events_stream`] and
+    /// [`Self::markets_stream`] helpers.
+    fn into_stream_data<Call, Fut, Data>(
         self,
         call: Call,
         limit: i32,
@@ -599,92 +551,57 @@ impl Client {
         }
     }
 
-    /// Returns a stream of results using offset-based pagination.
+    /// Returns a paginated stream of events.
     ///
-    /// This method repeatedly invokes the provided closure `call`, which takes the
-    /// client and pagination parameters (limit and offset) to fetch data. Each page
-    /// of results is flattened into individual items in the stream.
-    ///
-    /// The stream continues fetching pages until:
-    /// - An empty page is returned, or
-    /// - A page with fewer items than the requested limit is returned (indicating the last page)
+    /// `request` carries only the query filters: the paginator drives the
+    /// request's `limit` and `offset` fields itself, starting from offset 0
+    /// and fetching pages until one contains fewer items than `page_size`.
     ///
     /// # Arguments
     ///
-    /// * `call` - A closure that takes `&Client`, `limit: i32`, and `offset: i32`,
-    ///   returning a future that resolves to a `Result<Vec<Data>>`
-    /// * `limit` - The number of items to fetch per page (default: 100)
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use futures::StreamExt;
-    /// use polymarket_client_sdk_v2::gamma::{Client, types::request::EventsRequest};
-    /// use tokio::pin;
-    ///
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = Client::default();
-    ///
-    /// // Stream all active events
-    /// let mut stream = client.stream_data(
-    ///     |client, limit, offset| {
-    ///         let request = EventsRequest::builder()
-    ///             .active(true)
-    ///             .limit(limit)
-    ///             .offset(offset)
-    ///             .build();
-    ///         async move { client.events(&request).await }
-    ///     },
-    ///     100, // page size
-    /// );
-    ///
-    /// pin!(stream);
-    ///
-    /// while let Some(result) = stream.next().await {
-    ///     match result {
-    ///         Ok(event) => println!("Event: {}", event.id),
-    ///         Err(e) => eprintln!("Error: {}", e),
-    ///     }
-    /// }
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn stream_data<'client, Call, Fut, Data>(
-        &'client self,
-        call: Call,
-        limit: i32,
-    ) -> impl Stream<Item = Result<Data>> + 'client
-    where
-        Call: Fn(&'client Client, i32, i32) -> Fut + 'client,
-        Fut: Future<Output = Result<Vec<Data>>> + 'client,
-        Data: 'client,
-    {
-        let limit = clamp_limit(limit);
+    /// * `request` - Query filters; its `limit` and `offset` fields are overridden
+    /// * `page_size` - Number of items requested per page
+    pub fn events_stream(
+        &self,
+        request: EventsRequest,
+        page_size: i32,
+    ) -> impl Stream<Item = Result<Event>> + use<> {
+        self.clone().into_stream_data(
+            move |client, limit, offset| {
+                let mut request = request.clone();
+                request.limit = Some(limit);
+                request.offset = Some(offset);
 
-        try_stream! {
-            let mut offset = 0;
+                async move { client.events(&request).await }
+            },
+            page_size,
+        )
+    }
 
-            loop {
-                let data = call(self, limit, offset).await?;
+    /// Returns a paginated stream of markets.
+    ///
+    /// `request` carries only the query filters: the paginator drives the
+    /// request's `limit` and `offset` fields itself, starting from offset 0
+    /// and fetching pages until one contains fewer items than `page_size`.
+    ///
+    /// # Arguments
+    ///
+    /// * `request` - Query filters; its `limit` and `offset` fields are overridden
+    /// * `page_size` - Number of items requested per page
+    pub fn markets_stream(
+        &self,
+        request: MarketsRequest,
+        page_size: i32,
+    ) -> impl Stream<Item = Result<Market>> + use<> {
+        self.clone().into_stream_data(
+            move |client, limit, offset| {
+                let mut request = request.clone();
+                request.limit = Some(limit);
+                request.offset = Some(offset);
 
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_possible_wrap,
-                    reason = "We shouldn't ever truncate/wrap since we'll never return that many records in one call")
-                ]
-                let count = data.len() as i32;
-
-                for item in data {
-                    yield item;
-                }
-
-                // Stop if we received fewer items than requested (last page)
-                if count < limit {
-                    break;
-                }
-
-                offset += count;
-            }
-        }
+                async move { client.markets(&request).await }
+            },
+            page_size,
+        )
     }
 }
