@@ -54,17 +54,7 @@ async fn stream_events(client: &Client) -> anyhow::Result<()> {
     info!(stream = "events", "starting stream");
 
     let mut stream = client
-        .stream_data(
-            |c, limit, offset| {
-                let request = EventsRequest::builder()
-                    .active(true)
-                    .limit(limit)
-                    .offset(offset)
-                    .build();
-                async move { c.events(&request).await }
-            },
-            100,
-        )
+        .events_stream(EventsRequest::builder().active(true).build(), 100)
         .take(100)
         .boxed();
 
@@ -92,17 +82,7 @@ async fn stream_markets(client: &Client) -> anyhow::Result<()> {
     info!(stream = "markets", "starting stream");
 
     let mut stream = client
-        .stream_data(
-            |c, limit, offset| {
-                let request = MarketsRequest::builder()
-                    .closed(false)
-                    .limit(limit)
-                    .offset(offset)
-                    .build();
-                async move { c.markets(&request).await }
-            },
-            100,
-        )
+        .markets_stream(MarketsRequest::builder().closed(false).build(), 100)
         .take(100)
         .boxed();
 
