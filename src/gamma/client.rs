@@ -553,19 +553,22 @@ impl Client {
 
     /// Returns a paginated stream of events.
     ///
-    /// `request` carries only the query filters: the paginator drives the
-    /// request's `limit` and `offset` fields itself, starting from offset 0
-    /// and fetching pages until one contains fewer items than `page_size`.
+    /// The paginator drives paging itself: `request.limit` sets the number of
+    /// items requested per page (defaulting to the Gamma maximum when unset),
+    /// while `request.offset` is ignored, since paging always starts from
+    /// offset 0. Pages are fetched until one contains fewer items than the
+    /// page size.
     ///
     /// # Arguments
     ///
-    /// * `request` - Query filters; its `limit` and `offset` fields are overridden
-    /// * `page_size` - Number of items requested per page
+    /// * `request` - Query filters; `limit` acts as the page size and `offset`
+    ///   is ignored
     pub fn events_stream(
         &self,
         request: EventsRequest,
-        page_size: i32,
     ) -> impl Stream<Item = Result<Event>> + use<> {
+        let limit = clamp_limit(request.limit.unwrap_or(MAX_LIMIT));
+
         self.clone().into_stream_data(
             move |client, limit, offset| {
                 let mut request = request.clone();
@@ -574,25 +577,28 @@ impl Client {
 
                 async move { client.events(&request).await }
             },
-            page_size,
+            limit,
         )
     }
 
     /// Returns a paginated stream of markets.
     ///
-    /// `request` carries only the query filters: the paginator drives the
-    /// request's `limit` and `offset` fields itself, starting from offset 0
-    /// and fetching pages until one contains fewer items than `page_size`.
+    /// The paginator drives paging itself: `request.limit` sets the number of
+    /// items requested per page (defaulting to the Gamma maximum when unset),
+    /// while `request.offset` is ignored, since paging always starts from
+    /// offset 0. Pages are fetched until one contains fewer items than the
+    /// page size.
     ///
     /// # Arguments
     ///
-    /// * `request` - Query filters; its `limit` and `offset` fields are overridden
-    /// * `page_size` - Number of items requested per page
+    /// * `request` - Query filters; `limit` acts as the page size and `offset`
+    ///   is ignored
     pub fn markets_stream(
         &self,
         request: MarketsRequest,
-        page_size: i32,
     ) -> impl Stream<Item = Result<Market>> + use<> {
+        let limit = clamp_limit(request.limit.unwrap_or(MAX_LIMIT));
+
         self.clone().into_stream_data(
             move |client, limit, offset| {
                 let mut request = request.clone();
@@ -601,7 +607,7 @@ impl Client {
 
                 async move { client.markets(&request).await }
             },
-            page_size,
+            limit,
         )
     }
 }
